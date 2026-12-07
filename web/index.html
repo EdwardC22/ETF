@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>沪深 ETF 份额与资金流向看板</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>沪深 ETF 份额与资金流向看板</h1>
+        <p class="subtitle">数据源：上交所 / 深交所官方盘后份额 · 本地 SQLite 实时分析</p>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <label class="date-picker-wrap">
+        <span>交易日</span>
+        <select id="tradeDateSelect"></select>
+      </label>
+
+      <nav class="tabs" id="mainTabs">
+        <button class="tab-btn active" data-tab="overview">资金排行与个基走势</button>
+        <button class="tab-btn" data-tab="market">全市场趋势</button>
+        <button class="tab-btn" data-tab="status">数据与同步状态</button>
+      </nav>
+
+      <div class="sync-box">
+        <button id="syncBtn" class="btn-primary">立即同步交易所数据</button>
+        <span id="syncStatusBadge" class="sync-badge">就绪</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Tab 1: 资金排行与个基走势 -->
+    <section id="tab-overview" class="tab-panel active">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">跟踪 ETF 总数</div>
+          <div class="kpi-value" id="kpiTotalEtfs">--</div>
+          <div class="kpi-sub" id="kpiMarketSplit">沪 -- / 深 --</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">全市场总份额</div>
+          <div class="kpi-value" id="kpiTotalShares">--</div>
+          <div class="kpi-sub" id="kpiDateSub">统计日期 --</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label" id="kpiDiffLabel">区间净申赎</div>
+          <div class="kpi-value" id="kpiTotalDiff">--</div>
+          <div class="kpi-sub" id="kpiLookbackSub">对比基期 --</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">申赎家数分布</div>
+          <div class="kpi-value kpi-ratio-text" id="kpiBreadth">--</div>
+          <div class="breadth-bar">
+            <span id="barInflow" class="bar-in"></span>
+            <span id="barFlat" class="bar-flat"></span>
+            <span id="barOutflow" class="bar-out"></span>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">连续申赎动向</div>
+          <div class="kpi-value" id="kpiStreakIn">--</div>
+          <div class="kpi-sub" id="kpiStreakOut">连减≥3日 -- 只</div>
+        </div>
+      </div>
+
+      <div class="workspace-split">
+        <!-- 左侧：筛选与排行表 -->
+        <div class="card panel-left">
+          <div class="panel-header">
+            <div class="pill-row">
+              <span class="pill-title">统计周期</span>
+              <div class="pill-group" id="windowPills">
+                <button class="pill active" data-window="1">1日</button>
+                <button class="pill" data-window="5">5日</button>
+                <button class="pill" data-window="10">10日</button>
+                <button class="pill" data-window="20">20日</button>
+                <button class="pill" data-window="60">60日</button>
+              </div>
+              <span class="pill-title">市场</span>
+              <div class="pill-group" id="marketPills">
+                <button class="pill active" data-market="all">全部</button>
+                <button class="pill" data-market="1">沪市</button>
+                <button class="pill" data-market="0">深市</button>
+              </div>
+            </div>
+
+            <div class="pill-row">
+              <div class="pill-group" id="presetPills">
+                <button class="pill active" data-preset="all">全部</button>
+                <button class="pill" data-preset="inflow">净申购</button>
+                <button class="pill" data-preset="outflow">净赎回</button>
+                <button class="pill" data-preset="streak_in">连增≥3日</button>
+                <button class="pill" data-preset="streak_out">连减≥3日</button>
+                <button class="pill" data-preset="large">大份额≥50亿</button>
+                <button class="pill" data-preset="mover">异动≥5%</button>
+              </div>
+            </div>
+
+            <div class="toolbar-row">
+              <input id="searchInput" type="search" placeholder="搜索 ETF 代码或简称（如 510300 / 科创 / 半导体）" />
+              <span id="tableCountInfo" class="muted-text">-- 条</span>
+              <button id="exportCsvBtn" class="btn-secondary">导出当前CSV</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table id="rankingTable">
+              <thead>
+                <tr>
+                  <th data-sort="code">代码 / 简称</th>
+                  <th class="num" data-sort="shares_yi">最新份额(亿)</th>
+                  <th class="num active-sort" data-sort="diff_wan">份额变动(万份) ↓</th>
+                  <th class="num" data-sort="pct_change">变动率</th>
+                  <th class="num" data-sort="streak">连增/减</th>
+                  <th class="num" data-sort="scale_yi">估算规模(亿)</th>
+                  <th class="center">近20日走势</th>
+                </tr>
+              </thead>
+              <tbody id="rankingTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 右侧：个基详情与双图联动画布 -->
+        <div class="card panel-right">
+          <div class="etf-detail-head">
+            <div>
+              <div class="etf-title-line">
+                <span id="etfBadge" class="market-tag">--</span>
+                <h2 id="etfTitle">请选择左侧 ETF</h2>
+              </div>
+              <p class="muted-text" id="etfDateRange">--</p>
+            </div>
+            <div class="chart-controls">
+              <div class="pill-group" id="etfRangePills">
+                <button class="pill" data-range="1M">1月</button>
+                <button class="pill" data-range="3M">3月</button>
+                <button class="pill" data-range="6M">6月</button>
+                <button class="pill active" data-range="1Y">1年</button>
+                <button class="pill" data-range="3Y">3年</button>
+                <button class="pill" data-range="ALL">全部</button>
+              </div>
+              <label class="chk"><input type="checkbox" id="toggleMa5" checked /> MA5</label>
+              <label class="chk"><input type="checkbox" id="toggleMa20" checked /> MA20</label>
+            </div>
+          </div>
+
+          <div class="etf-stats-grid" id="etfStatsGrid">
+            <div class="mini-stat"><span>最新份额</span><strong id="stLatestShares">--</strong></div>
+            <div class="mini-stat"><span>1日变动</span><strong id="stDiff1d">--</strong></div>
+            <div class="mini-stat"><span>5日变动</span><strong id="stDiff5d">--</strong></div>
+            <div class="mini-stat"><span>20日变动</span><strong id="stDiff20d">--</strong></div>
+            <div class="mini-stat"><span>近1年分位</span><strong id="stPercentile">--</strong></div>
+            <div class="mini-stat"><span>净值 / 规模</span><strong id="stNavScale">--</strong></div>
+          </div>
+
+          <div class="canvas-stage" id="etfCanvasStage">
+            <canvas id="etfCanvas"></canvas>
+            <div id="etfTooltip" class="chart-tooltip hidden"></div>
+          </div>
+          <div class="chart-hint">提示：鼠标悬停查看每日明细，滚轮缩放区间，按住拖拽平移，双击恢复全区间</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: 全市场趋势 -->
+    <section id="tab-market" class="tab-panel">
+      <div class="card market-chart-card">
+        <div class="etf-detail-head">
+          <div>
+            <h2>全市场 ETF 总份额与每日净申赎趋势</h2>
+            <p class="muted-text">沪市自 2018-01-02 起，深市自 2022-01-04 起；已剔除深市历史起点当日跨市场阶跃误差</p>
+          </div>
+          <div class="chart-controls">
+            <div class="pill-group" id="marketSeriesPills">
+              <button class="pill active" data-series="total">全市场</button>
+              <button class="pill" data-series="sse">仅沪市</button>
+              <button class="pill" data-series="szse">仅深市</button>
+            </div>
+            <div class="pill-group" id="marketRangePills">
+              <button class="pill" data-range="3M">3月</button>
+              <button class="pill" data-range="6M">6月</button>
+              <button class="pill active" data-range="1Y">1年</button>
+              <button class="pill" data-range="3Y">3年</button>
+              <button class="pill" data-range="ALL">全部</button>
+            </div>
+          </div>
+        </div>
+        <div class="canvas-stage market-stage" id="marketCanvasStage">
+          <canvas id="marketCanvas"></canvas>
+          <div id="marketTooltip" class="chart-tooltip hidden"></div>
+        </div>
+      </div>
+
+      <div class="top-movers-grid">
+        <div class="card">
+          <h3 class="pos">当前日期 净申购 Top 15（点击跳转个基走势）</h3>
+          <div id="topInflowBars" class="hbar-list"></div>
+        </div>
+        <div class="card">
+          <h3 class="neg">当前日期 净赎回 Top 15（点击跳转个基走势）</h3>
+          <div id="topOutflowBars" class="hbar-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: 数据与同步状态 -->
+    <section id="tab-status" class="tab-panel">
+      <div class="status-grid">
+        <div class="card">
+          <div class="etf-detail-head">
+            <h3>本地数据库概览</h3>
+            <button id="refreshStatusBtn" class="btn-secondary">刷新状态</button>
+          </div>
+          <div id="dbOverviewBox" class="kv-list"></div>
+        </div>
+
+        <div class="card">
+          <h3>最近同步记录</h3>
+          <div class="table-wrap small-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>运行时间</th>
+                  <th>模式</th>
+                  <th>沪市日期(条数)</th>
+                  <th>深市日期(条数)</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody id="syncRunsTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top: 16px;">
+        <h3>近期运行日志（logs/etf_updater.log 末尾 40 行）</h3>
+        <pre id="logViewer" class="log-viewer">加载中...</pre>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

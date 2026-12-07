@@ -1,0 +1,87 @@
+# 沪深交易所 ETF 份额采集与本地 Web 看板
+
+纯 Python 3.13 标准库实现（零第三方依赖），直接从**上海证券交易所**与**深圳证券交易所**官方接口拉取每日 ETF 份额与净值数据，写入本地 SQLite 数据库并导出每日变动 CSV，同时提供交互式本地 Web 看板进行资金排行、全市场趋势与个基历史走势分析。
+
+## 目录结构
+
+- [etf_dashboard.py](etf_dashboard.py)：本地 Web 看板服务端（纯标准库 HTTP 服务 + SQLite WAL 感知缓存）
+- [web/](web/)：前端页面与 HTML5 Canvas 交互图表（`index.html`、`styles.css`、`app.js`）
+- [etf_updater.py](etf_updater.py)：沪深交易所 ETF 份额采集、回溯与 CSV 汇总工具
+- [start_dashboard.bat](start_dashboard.bat)：双击启动本地 Web 看板并自动打开浏览器
+- [run_daily.bat](run_daily.bat)：每日自动同步入口（执行 `daily --catchup`）
+- [install_task.ps1](install_task.ps1)：Windows 任务计划安装 / 状态查询 / 卸载脚本
+- [test_etf_updater.py](test_etf_updater.py) / [test_etf_dashboard.py](test_etf_dashboard.py)：单元测试与看板接口测试
+
+运行后自动生成的本地目录（均已在 `.gitignore` 中忽略）：
+- `data/etf_shares.db`：SQLite 本地历史数据库
+- `output/daily/etf_summary_YYYYMMDD.csv`：每日全市场 ETF 份额变动与规模汇总表（UTF-8 BOM，Excel 可直接打开）
+- `logs/etf_updater.log`：采集运行日志与每日净申购 / 净赎回前 5 名摘要
+
+---
+
+## 快速开始
+
+### 1. 拉取数据（首次使用或补充历史）
+```powershell
+# 拉取最近一段时间历史数据（示例：近一个月）
+python etf_updater.py backfill --start 2026-11-01 --end 2026-12-04
+
+# 之后每日运行增量更新并自动补漏
+python etf_updater.py daily --catchup
+```
+
+### 2. 启动本地 Web 看板
+直接双击 [start_dashboard.bat](start_dashboard.bat)，或在命令行运行：
+```powershell
+python etf_dashboard.py --open
+```
+启动后在浏览器访问 `http://127.0.0.1:8765/`。
+
+---
+
+## 看板主要功能
+
+- **资金排行与个基走势**：
+  - 顶部 KPI 卡片展示跟踪 ETF 总数、全市场总份额（亿份）、区间净申赎（亿份）、申赎家数分布以及连增 / 连减（≥3 日）家数，支持切换历史交易日回看。
+  - 左侧列表支持 `1日 / 5日 / 10日 / 20日 / 60日` 统计周期、沪深市场筛选、快捷标签（净申购、净赎回、连增≥3日、连减≥3日、大份额≥50亿、异动≥5%）、代码/简称检索、多列排序、近 20 日迷你走势图，以及一键导出当前结果 CSV。
+  - 右侧个基双图联动（份额走势 + `MA5`/`MA20` 均线 + 每日净申赎柱状图），支持十字线悬浮明细、滚轮缩放、拖拽平移与双击复位。
+- **全市场趋势**：展示全市场、沪市、深市总份额及每日净申赎变化，下方提供净申购 / 净赎回 Top 15 横向柱状图，点击可直达对应个基。
+- **数据与同步状态**：查看数据库概况、同步历史和运行日志，并支持页面内一键触发同步交易所最新数据。
+
+---
+
+## 命令行参考
+
+```powershell
+# 查看本地数据库统计与最近同步记录
+python etf_updater.py status
+
+# 拉取最新交易日并自动补齐缺口
+python etf_updater.py daily --catchup
+
+# 按日期区间回溯历史数据（market 可选 all / sse / szse）
+python etf_updater.py backfill --start 2026-11-04 --end 2026-12-04 --market all
+
+# 仅根据本地数据库重新导出指定日期的汇总 CSV
+python etf_updater.py export --date 20261204
+```
+
+---
+
+## 定时自动更新（Windows 任务计划）
+
+交易所通常在 **T+1 交易日早 08:30（北京时间，即 UTC+09:00 本地时间 09:30）** 完成上一交易日 ETF 确认份额披露，脚本默认在 **每个工作日 10:05（北京时间 09:05）** 自动同步：
+
+```powershell
+# 注册定时任务（建议以管理员身份运行 PowerShell）
+powershell -ExecutionPolicy Bypass -File install_task.ps1 -Action Install
+
+# 修改运行时间（例如改为 10:30）
+powershell -ExecutionPolicy Bypass -File install_task.ps1 -Action Install -Time "10:30"
+
+# 查看任务状态
+powershell -ExecutionPolicy Bypass -File install_task.ps1 -Action Status
+
+# 卸载任务
+powershell -ExecutionPolicy Bypass -File install_task.ps1 -Action Uninstall
+```

@@ -1,0 +1,21 @@
+# 忽略本地外部数据与公式文件
+*.tn6
+ETF份额_0.tn6
+ETF规模_0.tn6
+序列(日期,数值)_*.txt
+
+# 运行时数据、导出与日志（含 SQLite 历史库及衍生文件）
+data/
+output/
+logs/
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
