@@ -65,7 +65,8 @@ class TestEtfDashboardServer(unittest.TestCase):
     def test_meta_endpoint(self) -> None:
         status, data = self._get_json("/api/meta")
         self.assertEqual(status, 200)
-        self.assertEqual(data["latest_date"], "20261204")
+        self.assertGreaterEqual(data["latest_date"], "20261204")
+        self.assertIn("20261204", data["dates"])
         self.assertGreaterEqual(len(data["dates"]), 2000)
 
     def test_ranking_queries_and_filters(self) -> None:
@@ -74,11 +75,15 @@ class TestEtfDashboardServer(unittest.TestCase):
         elapsed_ms = (time.perf_counter() - t0) * 1000
         self.assertEqual(status, 200)
         self.assertLess(elapsed_ms, 200.0)
-        self.assertEqual(data["kpi"]["total_etfs"], 1722)
+        self.assertGreater(data["kpi"]["total_etfs"], 0)
         items = data["items"]
         self.assertGreater(len(items), 0)
         self.assertGreaterEqual(items[0]["diff_wan"], items[1]["diff_wan"])
         self.assertEqual(len(items[0]["sparkline"]), 20)
+
+        s_hist, hist = self._get_json("/api/ranking?date=20261204&window=1")
+        self.assertEqual(s_hist, 200)
+        self.assertEqual(hist["kpi"]["total_etfs"], 1722)
 
         # 5日连增>=3日 + 仅沪市过滤
         status, filtered = self._get_json("/api/ranking?window=5&preset=streak_in&market=1")

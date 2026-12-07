@@ -310,16 +310,18 @@
     }
 
     draw() {
-      const rect = this.stage.getBoundingClientRect();
-      if (rect.width <= 10 || rect.height <= 10) return;
+      const W = this.stage.clientWidth;
+      const H = this.stage.clientHeight;
+      if (W <= 10 || H <= 10) return;
       const dpr = window.devicePixelRatio || 1;
-      this.canvas.width = Math.floor(rect.width * dpr);
-      this.canvas.height = Math.floor(rect.height * dpr);
+      const targetW = Math.floor(W * dpr);
+      const targetH = Math.floor(H * dpr);
+      if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+        this.canvas.width = targetW;
+        this.canvas.height = targetH;
+      }
       const ctx = this.canvas.getContext("2d");
-      ctx.scale(dpr, dpr);
-
-      const W = rect.width;
-      const H = rect.height;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, W, H);
 
       if (!this.series.length) {
