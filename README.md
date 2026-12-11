@@ -110,18 +110,6 @@ python stock_app.py --query 00700
 python stock_app.py --query NVDA
 ```
 
----
-
-## Vue 3 前端开发与构建（可选）
-
-`frontend/dist/etf/` 与 `frontend/dist/stock/` 已内置编译好的 Vue 3 前端静态资源，日常运行 Python 服务端**无需启动 Node**。如需二次开发 Vue 3 组件：
-
-```powershell
-# 安装前端依赖（仅首次或更新依赖时需要）
-npm --prefix frontend install
-
-# 构建全部前端产物到 frontend/dist/etf 与 frontend/dist/stock
-npm --prefix frontend run build
 
 # 启动 Vite 热更新开发服务（自动代理 /api 到本地 Python 服务）
 npm --prefix frontend run dev:stock   # http://127.0.0.1:5173 -> 8766
