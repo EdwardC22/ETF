@@ -85,3 +85,26 @@ powershell -ExecutionPolicy Bypass -File install_task.ps1 -Action Status
 # 卸载任务
 powershell -ExecutionPolicy Bypass -File install_task.ps1 -Action Uninstall
 ```
+
+---
+
+## 个股实时查询终端（单只股票查询 App）
+
+项目同时提供纯标准库实现的单只股票查询应用，支持 A 股（沪市/深市/科创板/创业板）、北交所、场内 ETF、港股与美股查询：
+
+- [stock_data.py](stock_data.py)：多市场代码规范化、腾讯/东财双源行情/分时/K线解析、新浪/东财/腾讯盘口主力散户资金流向聚合、`MA`/`MACD`/`RSI` 指标计算与本地 SQLite 缓存
+- [stock_app.py](stock_app.py)：本地个股查询 Web 服务与命令行查询入口（默认端口 `8766`，提供 `/api/stock/quote`、`/api/stock/kline`、`/api/stock/intraday`、`/api/stock/fundflow` 等接口）
+- [stock_web/](stock_web/)：个股查询前端页面与 HTML5 Canvas 图表（支持分时/K线双图联动、主力与散户买卖拆解、分档资金对比、多日净流/累计净流图表及资金 CSV 导出）
+- [start_stock_app.bat](start_stock_app.bat)：双击启动个股查询 Web 应用并打开浏览器
+- [test_stock_app.py](test_stock_app.py)：个股查询引擎与 HTTP 接口离线测试套件
+
+```powershell
+# 启动本地个股查询 Web 应用（访问 http://127.0.0.1:8766/）
+python stock_app.py --open
+
+# 命令行直接查询单只股票实时行情（支持代码或中文简称）
+python stock_app.py --query 600519
+python stock_app.py --query 贵州茅台
+python stock_app.py --query 00700
+python stock_app.py --query NVDA
+```

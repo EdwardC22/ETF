@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>个股行情实时查询终端</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>个股行情实时查询终端</h1>
+        <p class="subtitle">支持 A 股 / 北交所 / 场内 ETF / 港股 / 美股 · 分时、K 线与主力散户资金流向</p>
+      </div>
+    </div>
+
+    <form class="search-wrap" id="searchForm" autocomplete="off">
+      <input
+        id="searchInput"
+        type="search"
+        placeholder="输入代码、中文简称或拼音（如 600519、贵州茅台、00700、NVDA）"
+        aria-label="查询单个股票"
+      />
+      <button id="searchSubmitBtn" type="submit" class="btn-primary">查询</button>
+      <div id="searchDropdown" class="search-dropdown hidden"></div>
+    </form>
+
+    <div class="topbar-controls">
+      <label class="chk">
+        <input type="checkbox" id="autoRefreshToggle" />
+        10s 自动刷新
+      </label>
+      <button id="refreshBtn" type="button" class="btn-secondary">立即刷新</button>
+    </div>
+  </header>
+
+  <main class="app-layout">
+    <aside class="sidebar">
+      <div class="card sidebar-card">
+        <div class="card-head">
+          <h3>我的自选</h3>
+          <span class="muted-text">点击切换</span>
+        </div>
+        <div id="watchlistBox" class="sidebar-list">
+          <div class="muted-text empty-tip">暂无自选股</div>
+        </div>
+      </div>
+
+      <div class="card sidebar-card">
+        <div class="card-head">
+          <h3>最近查询</h3>
+          <button id="clearHistoryBtn" type="button" class="link-btn">清空</button>
+        </div>
+        <div id="historyBox" class="sidebar-list">
+          <div class="muted-text empty-tip">暂无查询记录</div>
+        </div>
+      </div>
+
+      <div class="card sidebar-card">
+        <div class="card-head">
+          <h3>热门速查</h3>
+        </div>
+        <div id="popularBox" class="chip-grid"></div>
+      </div>
+    </aside>
+
+    <section class="main-stage">
+      <div id="statusBanner" class="status-banner hidden"></div>
+
+      <div class="card hero-card">
+        <div class="hero-top">
+          <div class="hero-identity">
+            <div class="hero-title-line">
+              <span id="qMarketTag" class="market-tag">--</span>
+              <h2 id="qTitle">正在加载股票数据...</h2>
+              <span id="qSubName" class="muted-text"></span>
+            </div>
+            <div id="qMeta" class="muted-text hero-meta">--</div>
+          </div>
+          <div class="hero-actions">
+            <button id="watchlistToggleBtn" type="button" class="btn-secondary">☆ 加自选</button>
+            <button id="exportCsvBtn" type="button" class="btn-secondary">导出K线CSV</button>
+          </div>
+        </div>
+
+        <div class="hero-quote-row">
+          <div class="hero-price-block">
+            <span id="qPrice" class="hero-price">--</span>
+            <div class="hero-delta-col">
+              <span id="qChange" class="hero-delta">--</span>
+              <span id="qPct" class="hero-delta">--</span>
+            </div>
+            <span id="qCurrency" class="currency-pill">--</span>
+          </div>
+
+          <div class="ohlc-strip">
+            <div class="ohlc-item"><span>今开</span><strong id="qOpen">--</strong></div>
+            <div class="ohlc-item"><span>昨收</span><strong id="qPrevClose">--</strong></div>
+            <div class="ohlc-item"><span>最高</span><strong id="qHigh">--</strong></div>
+            <div class="ohlc-item"><span>最低</span><strong id="qLow">--</strong></div>
+            <div class="ohlc-item"><span>涨停</span><strong id="qLimitUp" class="pos">--</strong></div>
+            <div class="ohlc-item"><span>跌停</span><strong id="qLimitDown" class="neg">--</strong></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="etfShareCard" class="card etf-share-card hidden">
+        <div class="etf-share-head">
+          <strong>本地 ETF 份额联动洞察</strong>
+          <span id="etfShareMeta" class="muted-text">--</span>
+        </div>
+        <div class="etf-share-grid">
+          <div class="mini-stat"><span>最新份额</span><strong id="etfShareValue">--</strong></div>
+          <div class="mini-stat"><span>1日净申赎</span><strong id="etfShareDiff">--</strong></div>
+          <div class="mini-stat"><span>连续申赎趋势</span><strong id="etfShareStreak">--</strong></div>
+          <div class="mini-stat"><span>净值 / 估算规模</span><strong id="etfShareScale">--</strong></div>
+        </div>
+      </div>
+
+      <div class="metrics-grid" id="metricsGrid">
+        <div class="mini-stat"><span>成交量</span><strong id="mVolume">--</strong></div>
+        <div class="mini-stat"><span>成交额</span><strong id="mAmount">--</strong></div>
+        <div class="mini-stat"><span>换手率</span><strong id="mTurnover">--</strong></div>
+        <div class="mini-stat"><span>振幅</span><strong id="mAmplitude">--</strong></div>
+        <div class="mini-stat"><span>量比</span><strong id="mVolRatio">--</strong></div>
+        <div class="mini-stat"><span>市盈率 PE(TTM)</span><strong id="mPe">--</strong></div>
+        <div class="mini-stat"><span>市净率 PB</span><strong id="mPb">--</strong></div>
+        <div class="mini-stat"><span>总市值</span><strong id="mTotalMv">--</strong></div>
+        <div class="mini-stat"><span>流通市值</span><strong id="mCircMv">--</strong></div>
+        <div class="mini-stat"><span>52周区间</span><strong id="mRange52w">--</strong></div>
+      </div>
+
+      <div class="detail-split">
+        <div class="card chart-card">
+          <div class="chart-toolbar">
+            <div class="pill-group" id="chartModePills">
+              <button type="button" class="pill" data-mode="intraday">分时</button>
+              <button type="button" class="pill active" data-mode="day">日K</button>
+              <button type="button" class="pill" data-mode="week">周K</button>
+              <button type="button" class="pill" data-mode="month">月K</button>
+            </div>
+
+            <div class="kline-controls" id="klineControls">
+              <div class="pill-group" id="adjustPills">
+                <button type="button" class="pill active" data-adjust="qfq">前复权</button>
+                <button type="button" class="pill" data-adjust="hfq">后复权</button>
+                <button type="button" class="pill" data-adjust="none">不复权</button>
+              </div>
+              <div class="pill-group" id="countPills">
+                <button type="button" class="pill" data-count="60">60</button>
+                <button type="button" class="pill" data-count="120">120</button>
+                <button type="button" class="pill active" data-count="250">250</button>
+                <button type="button" class="pill" data-count="500">500</button>
+              </div>
+              <div class="pill-group" id="subIndPills">
+                <button type="button" class="pill active" data-sub="vol">成交量</button>
+                <button type="button" class="pill" data-sub="macd">MACD</button>
+                <button type="button" class="pill" data-sub="rsi">RSI</button>
+                <button type="button" class="pill" data-sub="flow">主力/散户</button>
+              </div>
+              <div class="ma-toggles">
+                <label class="chk"><input type="checkbox" id="toggleMa5" checked /> MA5</label>
+                <label class="chk"><input type="checkbox" id="toggleMa10" checked /> MA10</label>
+                <label class="chk"><input type="checkbox" id="toggleMa20" checked /> MA20</label>
+                <label class="chk"><input type="checkbox" id="toggleMa60" /> MA60</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="canvas-stage" id="stockCanvasStage">
+            <canvas id="stockCanvas"></canvas>
+            <div id="stockTooltip" class="chart-tooltip hidden"></div>
+          </div>
+          <div class="chart-hint">提示：鼠标悬停查看十字线明细，滚轮缩放区间，按住拖拽平移，双击恢复全区间</div>
+        </div>
+
+        <div class="card side-card" id="sideInfoCard">
+          <div class="card-head">
+            <h3 id="sideInfoTitle">五档盘口</h3>
+          </div>
+          <div id="sideInfoBody" class="side-info-body">
+            <div class="muted-text">加载中...</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card fundflow-card" id="fundFlowCard">
+        <div class="card-head">
+          <div>
+            <h3>主力与散户买卖（资金流向）</h3>
+          </div>
+          <div class="ff-card-head-right">
+            <span id="ffMeta" class="muted-text">--</span>
+            <button id="exportFlowCsvBtn" type="button" class="btn-secondary">导出资金CSV</button>
+          </div>
+        </div>
+
+        <div id="ffEmpty" class="ff-empty muted-text hidden">暂无资金流向数据</div>
+
+        <div id="ffContent" class="ff-content">
+          <div class="ff-split">
+            <div class="ff-today-panel">
+              <div id="ffVsGrid" class="ff-vs-grid">
+                <div class="ff-actor-card">
+                  <div class="ff-actor-head">
+                    <strong>主力资金</strong>
+                    <span class="muted-text">超大单 + 大单</span>
+                  </div>
+                  <div class="ff-actor-net">
+                    <span id="ffMainNet">--</span>
+                    <span id="ffMainNetPct" class="muted-text">--</span>
+                  </div>
+                  <div class="ff-bar-track">
+                    <span id="ffMainBuyBar" class="ff-bar-buy" style="width:50%"></span>
+                    <span id="ffMainSellBar" class="ff-bar-sell" style="width:50%"></span>
+                  </div>
+                  <div class="ff-actor-bs">
+                    <span>买 <strong id="ffMainBuy" class="pos">--</strong> (<span id="ffMainBuyPct">--</span>)</span>
+                    <span>卖 <strong id="ffMainSell" class="neg">--</strong> (<span id="ffMainSellPct">--</span>)</span>
+                  </div>
+                </div>
+
+                <div class="ff-actor-card">
+                  <div class="ff-actor-head">
+                    <strong>散户资金</strong>
+                    <span class="muted-text">中单 + 小单</span>
+                  </div>
+                  <div class="ff-actor-net">
+                    <span id="ffRetailNet">--</span>
+                    <span id="ffRetailNetPct" class="muted-text">--</span>
+                  </div>
+                  <div class="ff-bar-track">
+                    <span id="ffRetailBuyBar" class="ff-bar-buy" style="width:50%"></span>
+                    <span id="ffRetailSellBar" class="ff-bar-sell" style="width:50%"></span>
+                  </div>
+                  <div class="ff-actor-bs">
+                    <span>买 <strong id="ffRetailBuy" class="pos">--</strong> (<span id="ffRetailBuyPct">--</span>)</span>
+                    <span>卖 <strong id="ffRetailSell" class="neg">--</strong> (<span id="ffRetailSellPct">--</span>)</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ff-tiers-box">
+                <div class="card-head" style="margin-bottom:4px;">
+                  <strong style="font-size:12px;">分档资金买卖拆解</strong>
+                  <span class="muted-text" style="font-size:11px;">买 / 卖 · 净流(占比)</span>
+                </div>
+                <div id="ffTiersList" class="ff-tiers-list">
+                  <div class="muted-text">加载中...</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="ff-chart-panel">
+              <div class="ff-chart-head">
+                <div class="ff-summary-strip">
+                  <div class="ff-sum-pill"><span>5日主力净流</span><strong id="ffSum5d">--</strong></div>
+                  <div class="ff-sum-pill"><span>10日主力净流</span><strong id="ffSum10d">--</strong></div>
+                  <div class="ff-sum-pill"><span>20日主力净流</span><strong id="ffSum20d">--</strong></div>
+                  <div class="ff-sum-pill"><span>主力连续动向</span><strong id="ffStreak">--</strong></div>
+                </div>
+                <div class="pill-group" id="ffChartModePills">
+                  <button type="button" class="pill active" data-ffmode="daily">每日净流</button>
+                  <button type="button" class="pill" data-ffmode="cum">累计净流</button>
+                </div>
+              </div>
+
+              <div class="ff-canvas-stage" id="fundFlowStage">
+                <canvas id="fundFlowCanvas"></canvas>
+                <div id="fundFlowTooltip" class="chart-tooltip hidden"></div>
+              </div>
+              <div class="chart-hint">提示：红/绿柱=主力净流入/流出，橙/蓝柱=散户净流入/流出；鼠标悬停查看每日明细</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card kline-table-card">
+        <div class="card-head">
+          <h3>近期交易明细（最近 30 条）</h3>
+          <span id="klineSummaryMeta" class="muted-text">--</span>
+        </div>
+        <div class="table-wrap">
+          <table id="klineTable">
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th class="num">开盘</th>
+                <th class="num">收盘</th>
+                <th class="num">最高</th>
+                <th class="num">最低</th>
+                <th class="num">涨跌幅</th>
+                <th class="num">振幅</th>
+                <th class="num">成交量</th>
+                <th class="num">主力净额</th>
+                <th class="num">散户净额</th>
+                <th class="num">MA5</th>
+                <th class="num">MA20</th>
+                <th class="num">RSI14</th>
+              </tr>
+            </thead>
+            <tbody id="klineTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
