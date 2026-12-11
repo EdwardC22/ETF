@@ -17,7 +17,7 @@ from typing import Any
 import stock_data as sd
 
 BASE_DIR = Path(__file__).resolve().parent
-STOCK_WEB_DIR = BASE_DIR / "stock_web"
+STOCK_WEB_DIR = BASE_DIR / "frontend" / "dist" / "stock"
 
 STATIC_ROUTES: dict[str, tuple[Path, str]] = {
     "/": (STOCK_WEB_DIR / "index.html", "text/html; charset=utf-8"),
@@ -25,6 +25,34 @@ STATIC_ROUTES: dict[str, tuple[Path, str]] = {
     "/styles.css": (STOCK_WEB_DIR / "styles.css", "text/css; charset=utf-8"),
     "/app.js": (STOCK_WEB_DIR / "app.js", "application/javascript; charset=utf-8"),
 }
+
+ASSET_CONTENT_TYPES: dict[str, str] = {
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".json": "application/json; charset=utf-8",
+    ".woff2": "font/woff2",
+}
+
+
+def _resolve_asset_file(request_path: str) -> tuple[Path, str] | None:
+    """安全解析 /assets/ 下的 Vite 静态资源，严防路径穿越。"""
+    if not request_path.startswith("/assets/"):
+        return None
+    rel = request_path[len("/assets/"):].lstrip("/")
+    if not rel:
+        return None
+    assets_root = (STOCK_WEB_DIR / "assets").resolve()
+    try:
+        candidate = (assets_root / rel).resolve()
+    except OSError:
+        return None
+    if not candidate.is_relative_to(assets_root) or not candidate.is_file():
+        return None
+    ctype = ASSET_CONTENT_TYPES.get(candidate.suffix.lower(), "application/octet-stream")
+    return candidate, ctype
 
 
 class StockHTTPServer(ThreadingHTTPServer):
@@ -87,6 +115,14 @@ class StockHandler(BaseHTTPRequestHandler):
         if path in STATIC_ROUTES:
             file_path, ctype = STATIC_ROUTES[path]
             self._send_static(file_path, ctype)
+            return
+
+        if path.startswith("/assets/"):
+            resolved = _resolve_asset_file(path)
+            if resolved is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Asset not found"})
+                return
+            self._send_static(*resolved)
             return
 
         qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)

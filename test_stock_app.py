@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import etf_dashboard as ed
 import etf_updater as eu
 import stock_app as sa
 import stock_data as sd
@@ -705,15 +706,23 @@ class TestServiceAndHttpServer(unittest.TestCase):
             )
 
     def _req(self, path: str, method: str = "GET", body: dict | None = None) -> tuple[int, bytes]:
+        status, _, raw = self._req_full(path, method=method, body=body)
+        return status, raw
+
+    def _req_full(
+        self, path: str, method: str = "GET", body: dict | None = None
+    ) -> tuple[int, dict[str, str], bytes]:
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Content-Type": "application/json"} if body is not None else {}
         req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
-                return resp.status, resp.read()
+                hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                return resp.status, hdrs, resp.read()
         except urllib.error.HTTPError as exc:
             try:
-                return exc.code, exc.read()
+                hdrs = {k.lower(): v for k, v in exc.headers.items()}
+                return exc.code, hdrs, exc.read()
             finally:
                 exc.close()
 
@@ -754,12 +763,18 @@ class TestServiceAndHttpServer(unittest.TestCase):
 
     def test_http_static_and_api_endpoints(self) -> None:
         for asset in ("/", "/styles.css", "/app.js"):
-            status, body = self._req(asset)
+            status, hdrs, body = self._req_full(asset)
             self.assertEqual(status, 200, asset)
             self.assertGreater(len(body), 100)
+            if asset == "/":
+                self.assertIn('<div id="app"></div>', body.decode("utf-8"))
+            if asset == "/app.js":
+                self.assertIn("application/javascript", hdrs.get("content-type", ""))
 
         status, _ = self._req("/../etf_updater.py")
         self.assertEqual(status, 404)
+        status_assets, _ = self._req("/assets/../../stock_app.py")
+        self.assertEqual(status_assets, 404)
 
         s_pop, pop = self._req_json("/api/popular")
         self.assertEqual(s_pop, 200)
@@ -865,6 +880,36 @@ class TestServiceAndHttpServer(unittest.TestCase):
         cli_text = sa.format_cli_quote(q, fund_flow=ff_res)
         self.assertIn("主力买卖:", cli_text)
         self.assertIn("散户买卖:", cli_text)
+
+    def test_etf_dashboard_vue_bundle_and_traversal(self) -> None:
+        for route, (fpath, _) in ed.STATIC_ROUTES.items():
+            self.assertTrue(fpath.is_file(), f"Missing ETF static asset for {route}: {fpath}")
+        index_html = ed.STATIC_ROUTES["/"][0].read_text(encoding="utf-8")
+        self.assertIn('<div id="app"></div>', index_html)
+        self.assertIsNone(ed._resolve_asset_file("/assets/../../etf_updater.py"))
+
+        etf_srv = ed.create_server(
+            host="127.0.0.1",
+            port=0,
+            db_path=self.tmp_path / "missing_etf.db",
+            log_path=self.tmp_path / "missing_etf.log",
+        )
+        t = threading.Thread(target=etf_srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{etf_srv.server_port}"
+            with urllib.request.urlopen(f"{url}/app.js", timeout=10) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("application/javascript", resp.headers.get("Content-Type", ""))
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"{url}/assets/../../etf_updater.py", timeout=10)
+            try:
+                self.assertEqual(ctx.exception.code, 404)
+            finally:
+                ctx.exception.close()
+        finally:
+            etf_srv.shutdown()
+            etf_srv.server_close()
 
 
 if __name__ == "__main__":

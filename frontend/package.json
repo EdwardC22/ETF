@@ -1,0 +1,20 @@
+{
+  "name": "etf-stock-frontends",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev:stock": "vite --config vite.stock.config.js",
+    "dev:etf": "vite --config vite.etf.config.js",
+    "build:stock": "vite build --config vite.stock.config.js",
+    "build:etf": "vite build --config vite.etf.config.js",
+    "build": "npm run build:stock && npm run build:etf"
+  },
+  "dependencies": {
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "vite": "^6.0.0"
+  }
+}

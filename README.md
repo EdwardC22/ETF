@@ -5,7 +5,8 @@
 ## 目录结构
 
 - [etf_dashboard.py](etf_dashboard.py)：本地 Web 看板服务端（纯标准库 HTTP 服务 + SQLite WAL 感知缓存）
-- [web/](web/)：前端页面与 HTML5 Canvas 交互图表（`index.html`、`styles.css`、`app.js`）
+- [frontend/](frontend/)：统一 **Vue 3 + Vite** 前端工程源码（包含 `apps/etf` 与 `apps/stock` 单文件组件 `.vue` 源码及共享工具，内置构建产物位于 `frontend/dist/etf/` 与 `frontend/dist/stock/`）
+- [archive/legacy_frontend/](archive/legacy_frontend/)：原原生 HTML/CSS/JS 前端历史归档
 - [etf_updater.py](etf_updater.py)：沪深交易所 ETF 份额采集、回溯与 CSV 汇总工具
 - [start_dashboard.bat](start_dashboard.bat)：双击启动本地 Web 看板并自动打开浏览器
 - [run_daily.bat](run_daily.bat)：每日自动同步入口（执行 `daily --catchup`）
@@ -93,8 +94,8 @@ powershell -ExecutionPolicy Bypass -File install_task.ps1 -Action Uninstall
 项目同时提供纯标准库实现的单只股票查询应用，支持 A 股（沪市/深市/科创板/创业板）、北交所、场内 ETF、港股与美股查询：
 
 - [stock_data.py](stock_data.py)：多市场代码规范化、腾讯/东财双源行情/分时/K线解析、新浪/东财/腾讯盘口主力散户资金流向聚合、`MA`/`MACD`/`RSI` 指标计算与本地 SQLite 缓存
-- [stock_app.py](stock_app.py)：本地个股查询 Web 服务与命令行查询入口（默认端口 `8766`，提供 `/api/stock/quote`、`/api/stock/kline`、`/api/stock/intraday`、`/api/stock/fundflow` 等接口）
-- [stock_web/](stock_web/)：个股查询前端页面与 HTML5 Canvas 图表（支持分时/K线双图联动、主力与散户买卖拆解、分档资金对比、多日净流/累计净流图表及资金 CSV 导出）
+- [stock_app.py](stock_app.py)：本地个股查询 Web 服务与命令行查询入口（默认端口 `8766`，提供 `/api/stock/quote`、`/api/stock/kline`、`/api/stock/intraday`、`/api/stock/fundflow` 等接口，托管 `frontend/dist/stock/`）
+- [frontend/apps/stock/](frontend/apps/stock/)：个股查询 Vue 3 单文件组件源码（支持分时/K线双图联动、主力与散户买卖拆解、分档资金对比、多日净流/累计净流图表及资金 CSV 导出）
 - [start_stock_app.bat](start_stock_app.bat)：双击启动个股查询 Web 应用并打开浏览器
 - [test_stock_app.py](test_stock_app.py)：个股查询引擎与 HTTP 接口离线测试套件
 
@@ -107,4 +108,22 @@ python stock_app.py --query 600519
 python stock_app.py --query 贵州茅台
 python stock_app.py --query 00700
 python stock_app.py --query NVDA
+```
+
+---
+
+## Vue 3 前端开发与构建（可选）
+
+`frontend/dist/etf/` 与 `frontend/dist/stock/` 已内置编译好的 Vue 3 前端静态资源，日常运行 Python 服务端**无需启动 Node**。如需二次开发 Vue 3 组件：
+
+```powershell
+# 安装前端依赖（仅首次或更新依赖时需要）
+npm --prefix frontend install
+
+# 构建全部前端产物到 frontend/dist/etf 与 frontend/dist/stock
+npm --prefix frontend run build
+
+# 启动 Vite 热更新开发服务（自动代理 /api 到本地 Python 服务）
+npm --prefix frontend run dev:stock   # http://127.0.0.1:5173 -> 8766
+npm --prefix frontend run dev:etf     # http://127.0.0.1:5174 -> 8765
 ```
