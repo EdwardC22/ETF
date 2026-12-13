@@ -34,6 +34,7 @@ const autoRefresh = ref(false);
 const banner = ref({ msg: "", isError: false });
 
 let querySeq = 0;
+let chartSeq = 0;
 let autoRefreshTimer = null;
 
 const flowByDate = computed(() => {
@@ -85,12 +86,13 @@ async function refreshSidebars(withQuotes = true) {
 async function loadChart(forceRefresh = false, seq = querySeq) {
   if (!currentSymbol.value) return;
   const isIntraday = chartMode.value === "intraday";
+  const cSeq = ++chartSeq;
   try {
     if (isIntraday) {
       const data = await apiRequest(
         `/api/stock/intraday?symbol=${encodeURIComponent(currentSymbol.value)}`
       );
-      if (seq !== querySeq) return;
+      if (seq !== querySeq || cSeq !== chartSeq) return;
       intraday.value = data;
     } else {
       const qs = new URLSearchParams({
@@ -101,11 +103,11 @@ async function loadChart(forceRefresh = false, seq = querySeq) {
         refresh: forceRefresh ? "1" : "0",
       });
       const data = await apiRequest(`/api/stock/kline?${qs.toString()}`);
-      if (seq !== querySeq) return;
+      if (seq !== querySeq || cSeq !== chartSeq) return;
       kline.value = data;
     }
   } catch (err) {
-    if (seq !== querySeq) return;
+    if (seq !== querySeq || cSeq !== chartSeq) return;
     if (isIntraday) {
       intraday.value = { points: [] };
     } else {
@@ -159,6 +161,7 @@ async function queryStock(rawSymbol, forceRefresh = false) {
       refreshSidebars(true),
     ]);
   } catch (err) {
+    if (seq !== querySeq) return;
     showBanner(`查询 "${query}" 失败: ${err.message}`, true);
   }
 }
@@ -313,6 +316,7 @@ onBeforeUnmount(() => {
 
       <div class="detail-split">
         <StockChartCard
+          :symbol="currentSymbol || ''"
           v-model:chart-mode="chartMode"
           v-model:adjust="adjust"
           v-model:count="count"

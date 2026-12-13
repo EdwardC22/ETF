@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import datetime as dt
 import io
@@ -51,16 +52,17 @@ CELL_REF_RE = re.compile(r"^([A-Za-z]+)")
 SPREADSHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
 
-def setup_logging(verbose: bool = False) -> logging.Logger:
+def setup_logging(verbose: bool = False, log_path: Path = LOG_PATH) -> logging.Logger:
     """初始化控制台与文件日志。"""
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    resolved_log = Path(log_path)
+    resolved_log.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("etf_updater")
     logger.setLevel(logging.DEBUG if verbose else logging.INFO)
     logger.handlers.clear()
 
     fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
 
-    file_handler = logging.FileHandler(LOG_PATH, encoding="utf-8")
+    file_handler = logging.FileHandler(resolved_log, encoding="utf-8")
     file_handler.setLevel(logging.DEBUG if verbose else logging.INFO)
     file_handler.setFormatter(fmt)
     logger.addHandler(file_handler)
@@ -70,6 +72,13 @@ def setup_logging(verbose: bool = False) -> logging.Logger:
     stream_handler.setFormatter(fmt)
     logger.addHandler(stream_handler)
     return logger
+
+
+def _connect_db(db_path: Path) -> contextlib.AbstractContextManager[sqlite3.Connection]:
+    """打开并确保在退出上下文时关闭 SQLite 连接。"""
+    target = Path(db_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return contextlib.closing(sqlite3.connect(target, timeout=15))
 
 
 def normalize_date_str(date_str: str) -> tuple[str, str]:
@@ -850,16 +859,34 @@ def _log_top_movers(conn: sqlite3.Connection, trade_date: str) -> None:
     )
 
 
-def run_daily(catchup: bool = False) -> None:
+def run_daily(
+    catchup: bool = False,
+    db_path: Path = DB_PATH,
+    output_daily_dir: Path = OUTPUT_DAILY_DIR,
+) -> None:
     """执行每日同步：拉取最新沪深份额，可选自动补漏，写入 SQLite 并导出汇总报表。"""
     logger = logging.getLogger("etf_updater")
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
+    with _connect_db(db_path) as conn:
         init_db(conn)
         prev_dates = get_latest_dates(conn)
 
-        sse_date, sse_records = fetch_sse_day(None)
-        szse_date, szse_records = fetch_szse_latest()
+        errors: list[str] = []
+        sse_date: str | None = None
+        sse_records: list[dict] = []
+        szse_date: str | None = None
+        szse_records: list[dict] = []
+
+        try:
+            sse_date, sse_records = fetch_sse_day(None)
+        except Exception as exc:
+            logger.exception("上交所最新数据获取失败: %s", exc)
+            errors.append(f"上交所失败: {exc}")
+
+        try:
+            szse_date, szse_records = fetch_szse_latest()
+        except Exception as exc:
+            logger.exception("深交所最新数据获取失败: %s", exc)
+            errors.append(f"深交所失败: {exc}")
 
         affected_dates: set[str] = set()
         if sse_date and sse_records:
@@ -873,49 +900,68 @@ def run_daily(catchup: bool = False) -> None:
 
         if catchup:
             if prev_dates["1"] and sse_date and prev_dates["1"] < sse_date:
-                start_d = (
-                    dt.datetime.strptime(prev_dates["1"], "%Y%m%d").date()
-                    + dt.timedelta(days=1)
-                ).strftime("%Y%m%d")
-                end_d = (
-                    dt.datetime.strptime(sse_date, "%Y%m%d").date()
-                    - dt.timedelta(days=1)
-                ).strftime("%Y%m%d")
-                for day in _iter_weekdays(start_d, end_d):
-                    d_res, d_recs = fetch_sse_day(day)
-                    if d_res and d_recs:
-                        upsert_records(conn, d_recs)
-                        affected_dates.add(d_res)
-                        logger.info("上交所补齐 %s: %d 条", d_res, len(d_recs))
-                    time.sleep(0.2)
+                try:
+                    start_d = (
+                        dt.datetime.strptime(prev_dates["1"], "%Y%m%d").date()
+                        + dt.timedelta(days=1)
+                    ).strftime("%Y%m%d")
+                    end_d = (
+                        dt.datetime.strptime(sse_date, "%Y%m%d").date()
+                        - dt.timedelta(days=1)
+                    ).strftime("%Y%m%d")
+                    for day in _iter_weekdays(start_d, end_d):
+                        d_res, d_recs = fetch_sse_day(day)
+                        if d_res and d_recs:
+                            upsert_records(conn, d_recs)
+                            affected_dates.add(d_res)
+                            logger.info("上交所补齐 %s: %d 条", d_res, len(d_recs))
+                        time.sleep(0.2)
+                except Exception as exc:
+                    logger.exception("上交所历史补齐失败: %s", exc)
+                    errors.append(f"上交所补齐失败: {exc}")
 
             if prev_dates["0"] and szse_date and prev_dates["0"] < szse_date:
-                start_d = (
-                    dt.datetime.strptime(prev_dates["0"], "%Y%m%d").date()
-                    + dt.timedelta(days=1)
-                ).strftime("%Y%m%d")
-                end_d = (
-                    dt.datetime.strptime(szse_date, "%Y%m%d").date()
-                    - dt.timedelta(days=1)
-                ).strftime("%Y%m%d")
-                if start_d <= end_d:
-                    known_codes = get_known_szse_codes(conn) | {r["code"] for r in szse_records}
-                    hist_recs = fetch_szse_history_range(
-                        start_d, end_d, known_etf_codes=known_codes
-                    )
-                    if hist_recs:
-                        upsert_records(conn, hist_recs)
-                        for r in hist_recs:
-                            affected_dates.add(r["trade_date"])
-                        logger.info("深交所补齐 [%s~%s]: %d 条", start_d, end_d, len(hist_recs))
+                try:
+                    start_d = (
+                        dt.datetime.strptime(prev_dates["0"], "%Y%m%d").date()
+                        + dt.timedelta(days=1)
+                    ).strftime("%Y%m%d")
+                    end_d = (
+                        dt.datetime.strptime(szse_date, "%Y%m%d").date()
+                        - dt.timedelta(days=1)
+                    ).strftime("%Y%m%d")
+                    if start_d <= end_d:
+                        known_codes = get_known_szse_codes(conn) | {r["code"] for r in szse_records}
+                        hist_recs = fetch_szse_history_range(
+                            start_d, end_d, known_etf_codes=known_codes
+                        )
+                        if hist_recs:
+                            upsert_records(conn, hist_recs)
+                            for r in hist_recs:
+                                affected_dates.add(r["trade_date"])
+                            logger.info("深交所补齐 [%s~%s]: %d 条", start_d, end_d, len(hist_recs))
+                except Exception as exc:
+                    logger.exception("深交所历史补齐失败: %s", exc)
+                    errors.append(f"深交所补齐失败: {exc}")
 
         for td in sorted(affected_dates):
-            daily_csv = export_daily_summary_csv(conn, td)
+            daily_csv = export_daily_summary_csv(conn, td, output_daily_dir=output_daily_dir)
             logger.info("已生成每日汇总: %s", daily_csv.name)
 
         focus_date = szse_date or sse_date
-        if focus_date:
+        if focus_date and focus_date in affected_dates:
             _log_top_movers(conn, focus_date)
+
+        if not errors:
+            status = "ok"
+        elif affected_dates:
+            status = "partial"
+        else:
+            status = "error"
+
+        msg = f"dates={sorted(affected_dates)}"
+        if errors:
+            msg = f"{msg}; errors={'; '.join(errors)}"
 
         _log_sync_run(
             conn,
@@ -924,15 +970,19 @@ def run_daily(catchup: bool = False) -> None:
             sse_count=len(sse_records),
             szse_date=szse_date,
             szse_count=len(szse_records),
-            status="ok",
-            message=f"dates={sorted(affected_dates)}",
+            status=status,
+            message=msg,
         )
+        if errors:
+            raise RuntimeError("; ".join(errors))
 
 
 def run_backfill(
     start_date: str,
     end_date: str,
     market: str = "all",
+    db_path: Path = DB_PATH,
+    output_daily_dir: Path = OUTPUT_DAILY_DIR,
 ) -> None:
     """按日期区间从交易所回溯历史 ETF 份额数据。"""
     logger = logging.getLogger("etf_updater")
@@ -941,8 +991,7 @@ def run_backfill(
     if start_ymd > end_ymd:
         raise ValueError("起始日期不能晚于结束日期")
 
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
+    with _connect_db(db_path) as conn:
         init_db(conn)
 
         affected_dates: set[str] = set()
@@ -978,7 +1027,7 @@ def run_backfill(
                 logger.info("深交所回溯 [%s~%s]: %d 条", start_ymd, end_ymd, szse_count)
 
         for td in sorted(affected_dates):
-            export_daily_summary_csv(conn, td)
+            export_daily_summary_csv(conn, td, output_daily_dir=output_daily_dir)
 
         _log_sync_run(
             conn,
@@ -992,30 +1041,35 @@ def run_backfill(
         )
 
 
-def run_export(trade_date: str | None = None) -> None:
+def run_export(
+    trade_date: str | None = None,
+    db_path: Path = DB_PATH,
+    output_daily_dir: Path = OUTPUT_DAILY_DIR,
+) -> None:
     """仅根据本地数据库导出每日汇总 CSV（不联网）。"""
     logger = logging.getLogger("etf_updater")
-    with sqlite3.connect(DB_PATH) as conn:
+    with _connect_db(db_path) as conn:
         init_db(conn)
         target_date = trade_date
         if not target_date:
             row = conn.execute("SELECT MAX(trade_date) FROM etf_shares").fetchone()
             target_date = row[0] if row and row[0] else None
         if target_date:
-            daily_csv = export_daily_summary_csv(conn, target_date)
+            daily_csv = export_daily_summary_csv(conn, target_date, output_daily_dir=output_daily_dir)
             logger.info("已导出 %s: %s", target_date, daily_csv)
 
 
-def run_status() -> None:
+def run_status(db_path: Path = DB_PATH) -> None:
     """输出当前数据库统计、两市最新日期与近期同步记录。"""
-    if not DB_PATH.exists():
-        print(f"数据库尚未初始化: {DB_PATH}")
+    target_db = Path(db_path)
+    if not target_db.exists():
+        print(f"数据库尚未初始化: {target_db}")
         return
-    with sqlite3.connect(DB_PATH) as conn:
+    with _connect_db(target_db) as conn:
         total, codes = conn.execute(
             "SELECT COUNT(*), COUNT(DISTINCT market || '|' || code) FROM etf_shares"
         ).fetchone()
-        print(f"数据库路径: {DB_PATH}")
+        print(f"数据库路径: {target_db}")
         print(f"总记录数: {total:,} | 唯一 ETF 数量: {codes:,}")
         for mkt, cnt, uniq, min_d, max_d in conn.execute(
             """

@@ -740,8 +740,8 @@ class SyncManager:
         def _worker() -> None:
             try:
                 if not logging.getLogger("etf_updater").handlers:
-                    eu.setup_logging()
-                eu.run_daily(catchup=catchup)
+                    eu.setup_logging(log_path=self.store.log_path)
+                eu.run_daily(catchup=catchup, db_path=self.store.db_path)
                 self.store.invalidate()
                 meta = self.store.get_meta()
                 msg = f"同步完成，当前最新交易日: {meta.get('latest_date')}"
@@ -760,6 +760,8 @@ class SyncManager:
                         "finished_at": dt.datetime.now().isoformat(timespec="seconds"),
                         "message": f"同步失败: {exc}",
                     }
+            finally:
+                self.store.invalidate()
 
         threading.Thread(target=_worker, name="etf-sync-worker", daemon=True).start()
         return True, self.get_state()

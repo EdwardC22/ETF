@@ -6,10 +6,13 @@ import csv
 import io
 import sqlite3
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
+import etf_dashboard as ed
 import etf_updater as eu
 
 
@@ -232,6 +235,97 @@ class TestSqliteAndExporters(unittest.TestCase):
             self.assertEqual(csv_rows[1]["ETF代码"], "158000")
             self.assertEqual(csv_rows[1]["份额变动(万份)"], "-800.00")
             self.assertEqual(csv_rows[1]["估算规模(亿元)"], "0.2206")
+
+    def test_run_daily_partial_and_error_resilience_and_sync_manager_db_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            tmp_db = tmp / "custom_etf.db"
+            tmp_out = tmp / "daily"
+            tmp_log = tmp / "updater.log"
+
+            sse_rows = [
+                {
+                    "market": "1",
+                    "code": "510300",
+                    "trade_date": "20261204",
+                    "shares": 45000000000.0,
+                    "name": "沪深300ETF",
+                    "nav": None,
+                    "source": "sse_api",
+                }
+            ]
+
+            # 1. 上交所成功、深交所失败：仍保留上交所入库与 CSV 导出，且 sync_runs 记录 partial
+            with mock.patch.object(eu, "fetch_sse_day", return_value=("20261204", sse_rows)), \
+                 mock.patch.object(eu, "fetch_szse_latest", side_effect=RuntimeError("szse timeout")):
+                with self.assertRaises(RuntimeError):
+                    eu.run_daily(catchup=False, db_path=tmp_db, output_daily_dir=tmp_out)
+
+            with eu._connect_db(tmp_db) as conn:
+                saved = conn.execute(
+                    "SELECT shares FROM etf_shares WHERE market='1' AND code='510300' AND trade_date='20261204'"
+                ).fetchone()
+                self.assertEqual(saved, (45000000000.0,))
+                run_row = conn.execute(
+                    "SELECT status, sse_count, szse_count FROM sync_runs ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                self.assertEqual(run_row, ("partial", 1, 0))
+            self.assertTrue((tmp_out / "etf_summary_20261204.csv").is_file())
+
+            # 2. 两市均失败：sync_runs 记录 error
+            with mock.patch.object(eu, "fetch_sse_day", side_effect=RuntimeError("sse down")), \
+                 mock.patch.object(eu, "fetch_szse_latest", side_effect=RuntimeError("szse down")):
+                with self.assertRaises(RuntimeError):
+                    eu.run_daily(catchup=False, db_path=tmp_db, output_daily_dir=tmp_out)
+
+            with eu._connect_db(tmp_db) as conn:
+                run_row2 = conn.execute(
+                    "SELECT status, sse_count, szse_count FROM sync_runs ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                self.assertEqual(run_row2, ("error", 0, 0))
+
+            # 3. SyncManager 应将 store.db_path 传给 run_daily，且即使部分失败也失效缓存
+            store = ed.DashboardStore(db_path=tmp_db, log_path=tmp_log)
+            self.assertEqual(store.get_meta()["latest_date"], "20261204")
+
+            called_kwargs: dict = {}
+
+            def fake_run_daily(**kwargs):
+                called_kwargs.update(kwargs)
+                with eu._connect_db(kwargs["db_path"]) as c:
+                    eu.upsert_records(
+                        c,
+                        [
+                            {
+                                "market": "1",
+                                "code": "510300",
+                                "trade_date": "20261207",
+                                "shares": 45100000000.0,
+                                "name": "沪深300ETF",
+                                "nav": None,
+                                "source": "sse_api",
+                            }
+                        ],
+                    )
+                raise RuntimeError("partial szse fail")
+
+            try:
+                with mock.patch.object(eu, "run_daily", side_effect=fake_run_daily):
+                    sm = ed.SyncManager(store)
+                    started, _ = sm.start_sync(catchup=False)
+                    self.assertTrue(started)
+                    deadline = time.monotonic() + 5.0
+                    while sm.get_state()["state"] == "running" and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                self.assertEqual(called_kwargs.get("db_path"), tmp_db)
+                self.assertEqual(sm.get_state()["state"], "error")
+                self.assertEqual(store.get_meta()["latest_date"], "20261207")
+            finally:
+                import logging
+                logger = logging.getLogger("etf_updater")
+                for h in list(logger.handlers):
+                    h.close()
+                    logger.removeHandler(h)
 
 
 if __name__ == "__main__":

@@ -241,13 +241,22 @@ class TestSymbolNormalizationAndParsers(unittest.TestCase):
         self.assertAlmostEqual(q["total_mv_yi"], 2200.0)
 
     def test_parse_search_suggestions(self) -> None:
-        smartbox = 'v_hint="sh~600519~\\u8d35\\u5dde\\u8305\\u53f0~gzmt~GP-A^us~NVDA.OQ~英伟达~ywd~GP";'
+        smartbox = (
+            'v_hint="sh~600519~\\u8d35\\u5dde\\u8305\\u53f0~gzmt~GP-A'
+            '^us~NVDA.OQ~英伟达~ywd~GP'
+            '^us~BABA.N~阿里巴巴~albb~GP'
+            '^us~SPY.A~标普500~bp~ETF";'
+        )
         items = sd.parse_tencent_smartbox(smartbox)
-        self.assertEqual(len(items), 2)
+        self.assertEqual(len(items), 4)
         self.assertEqual(items[0]["symbol"], "sh600519")
         self.assertEqual(items[0]["name"], "贵州茅台")
         self.assertEqual(items[1]["symbol"], "usNVDA")
-        self.assertEqual(items[1]["name"], "英伟达")
+        self.assertEqual(items[1]["secid"], "105.NVDA")
+        self.assertEqual(items[2]["symbol"], "usBABA")
+        self.assertEqual(items[2]["secid"], "106.BABA")
+        self.assertEqual(items[3]["symbol"], "usSPY")
+        self.assertEqual(items[3]["secid"], "107.SPY")
 
         em_payload = {
             "QuotationCodeTable": {
@@ -465,7 +474,7 @@ class TestSymbolNormalizationAndParsers(unittest.TestCase):
         self.assertIsNone(pk_no_amt["main"]["buy_wan"])
         self.assertAlmostEqual(pk_no_amt["main"]["net_pct"], 5.0)
 
-        # 6. 多日汇总统计
+        # 6. 多日汇总统计（含融合当日实时净流）
         summary_rows = [
             {"date": f"2026-12-0{i}", "main_net_wan": val, "retail_net_wan": -val}
             for i, val in enumerate([100.0, -50.0, 200.0, 300.0, 400.0], start=1)
@@ -476,6 +485,35 @@ class TestSymbolNormalizationAndParsers(unittest.TestCase):
         self.assertAlmostEqual(summary["retail_net_5d_wan"], -950.0)
         self.assertEqual(summary["main_inflow_days_5d"], 4)
         self.assertEqual(summary["main_streak"], 3)
+        self.assertFalse(summary["includes_today"])
+        self.assertEqual(summary["as_of_date"], "2026-12-05")
+
+        summary_with_new_today = sd.summarize_fundflow_history(
+            summary_rows,
+            today={
+                "date": "2026-12-06",
+                "main": {"net_wan": -120.0},
+                "retail": {"net_wan": 120.0},
+            },
+        )
+        self.assertTrue(summary_with_new_today["includes_today"])
+        self.assertEqual(summary_with_new_today["days"], 6)
+        self.assertEqual(summary_with_new_today["as_of_date"], "2026-12-06")
+        self.assertEqual(summary_with_new_today["main_streak"], -1)
+        self.assertAlmostEqual(summary_with_new_today["main_net_5d_wan"], 730.0)
+
+        summary_with_same_today = sd.summarize_fundflow_history(
+            summary_rows,
+            today={
+                "date": "2026-12-05",
+                "main": {"net_wan": 500.0},
+                "retail": {"net_wan": -500.0},
+            },
+        )
+        self.assertTrue(summary_with_same_today["includes_today"])
+        self.assertEqual(summary_with_same_today["days"], 5)
+        self.assertAlmostEqual(summary_with_same_today["main_net_5d_wan"], 1050.0)
+        self.assertEqual(summary_with_same_today["main_streak"], 3)
 
 
 class TestServiceAndHttpServer(unittest.TestCase):
@@ -490,8 +528,10 @@ class TestServiceAndHttpServer(unittest.TestCase):
         self.fail_sina = False
         self.fail_eastmoney = False
         self.fail_all = False
+        self.requested_urls: list[str] = []
 
         def mock_fetcher(url: str, headers: dict[str, str]) -> bytes:
+            self.requested_urls.append(url)
             if self.fail_all:
                 raise RuntimeError("mock network down")
             if "gtimg.cn" in url and self.fail_tencent:
@@ -575,6 +615,21 @@ class TestServiceAndHttpServer(unittest.TestCase):
                     ]
                 ).encode("utf-8")
             if "fflow/daykline/get" in url:
+                if "secid=105.BABA" in url:
+                    return json.dumps({"rc": 0, "data": None}).encode("utf-8")
+                if "secid=106.BABA" in url:
+                    return json.dumps(
+                        {
+                            "rc": 0,
+                            "data": {
+                                "code": "BABA",
+                                "klines": [
+                                    "2026-12-10,12000000.0,-4000000.0,-8000000.0,5000000.0,7000000.0,3.20,-1.05,-2.15,1.33,1.87,89.00,1.14",
+                                    "2026-12-11,10000000.0,-5000000.0,-5000000.0,4000000.0,6000000.0,9.26,-4.63,-4.63,3.70,5.56,90.00,2.27",
+                                ],
+                            },
+                        }
+                    ).encode("utf-8")
                 return json.dumps(
                     {
                         "rc": 0,
@@ -587,7 +642,70 @@ class TestServiceAndHttpServer(unittest.TestCase):
                         },
                     }
                 ).encode("utf-8")
+            if "push2his.eastmoney.com/api/qt/stock/kline/get" in url:
+                if "secid=105.BABA" in url:
+                    return json.dumps({"rc": 0, "data": None}).encode("utf-8")
+                if "secid=106.BABA" in url:
+                    return json.dumps(
+                        {
+                            "rc": 0,
+                            "data": {
+                                "klines": [
+                                    "2026-12-10,88.0,89.0,90.0,87.5,100000,8900000.0,2.84,1.14,1.0,0.5",
+                                    "2026-12-11,89.0,90.0,91.0,88.5,120000,10800000.0,2.81,1.12,1.0,0.6",
+                                ]
+                            },
+                        }
+                    ).encode("utf-8")
             if "push2.eastmoney.com/api/qt/stock/get" in url:
+                if "secid=105.BABA" in url:
+                    return json.dumps({"rc": 0, "data": None}).encode("utf-8")
+                if "secid=106.BABA" in url:
+                    return json.dumps(
+                        {
+                            "rc": 0,
+                            "data": {
+                                "f43": 90.0,
+                                "f44": 91.0,
+                                "f45": 88.5,
+                                "f46": 89.0,
+                                "f47": 1200000,
+                                "f48": 108000000.0,
+                                "f50": 1.1,
+                                "f57": "BABA",
+                                "f58": "阿里巴巴",
+                                "f60": 88.0,
+                                "f116": 220000000000.0,
+                                "f117": 220000000000.0,
+                                "f135": 40000000.0,
+                                "f136": 30000000.0,
+                                "f137": 10000000.0,
+                                "f138": 25000000.0,
+                                "f139": 19000000.0,
+                                "f140": 6000000.0,
+                                "f141": 15000000.0,
+                                "f142": 11000000.0,
+                                "f143": 4000000.0,
+                                "f144": 15000000.0,
+                                "f145": 20000000.0,
+                                "f146": -5000000.0,
+                                "f147": 5000000.0,
+                                "f148": 10000000.0,
+                                "f149": -5000000.0,
+                                "f162": 15.0,
+                                "f167": 2.1,
+                                "f168": 0.6,
+                                "f169": 2.0,
+                                "f170": 2.27,
+                                "f171": 2.84,
+                                "f193": 9.26,
+                                "f194": 5.56,
+                                "f195": 3.70,
+                                "f196": -4.63,
+                                "f197": -4.63,
+                            },
+                        }
+                    ).encode("utf-8")
                 return json.dumps(
                     {
                         "rc": 0,
@@ -910,6 +1028,62 @@ class TestServiceAndHttpServer(unittest.TestCase):
         finally:
             etf_srv.shutdown()
             etf_srv.server_close()
+
+    def test_watchlist_no_bleed_and_cache_fallback(self) -> None:
+        self.service.add_watchlist("600519")
+        self.service.add_watchlist("usMISSING", name="未知美股")
+
+        # 腾讯批量返回中仅含 sh600519 时，usMISSING 绝不可串用 sh600519 价格
+        wl = self.service.list_watchlist(with_quotes=True)
+        by_sym = {item["symbol"]: item for item in wl}
+        self.assertAlmostEqual(by_sym["sh600519"]["price"], 1510.0)
+        self.assertIsNone(by_sym["usMISSING"]["price"])
+
+        # 向本地 quote_cache 写入 usMISSING 缓存后，批量失败/缺失时应自动回退本地缓存
+        with self.service._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO quote_cache (symbol, payload_json, updated_at) VALUES (?, ?, ?)",
+                (
+                    "usMISSING",
+                    json.dumps(
+                        {
+                            "symbol": "usMISSING",
+                            "name": "缓存美股",
+                            "price": 88.5,
+                            "pct_change": 1.25,
+                            "change": 1.1,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    "2026-12-11T15:00:00",
+                ),
+            )
+            conn.commit()
+
+        self.fail_tencent = True
+        wl_cached = self.service.list_watchlist(with_quotes=True)
+        by_sym_cached = {item["symbol"]: item for item in wl_cached}
+        self.assertAlmostEqual(by_sym_cached["usMISSING"]["price"], 88.5)
+        self.assertAlmostEqual(by_sym_cached["usMISSING"]["pct_change"], 1.25)
+        self.assertAlmostEqual(by_sym_cached["sh600519"]["price"], 1510.0)
+
+    def test_us_nyse_secid_auto_probe_and_cache(self) -> None:
+        self.fail_tencent = True
+        q = self.service.get_quote("BABA")
+        self.assertEqual(q["source"], "eastmoney")
+        self.assertEqual(q["secid"], "106.BABA")
+        self.assertAlmostEqual(q["price"], 90.0)
+
+        # 已缓存 106.BABA 后，后续 K 线与资金流应直连 106.BABA，不再重复试探 105.BABA
+        self.requested_urls.clear()
+        kline = self.service.get_kline("BABA")
+        self.assertEqual(kline["source"], "eastmoney")
+        self.assertEqual(kline["summary"]["count"], 2)
+        ff = self.service.get_fund_flow("BABA", days=10)
+        self.assertTrue(ff["available"])
+        self.assertAlmostEqual(ff["today"]["main"]["net_wan"], 1000.0)
+        self.assertFalse(any("secid=105.BABA" in u for u in self.requested_urls))
+        self.assertTrue(any("secid=106.BABA" in u for u in self.requested_urls))
 
 
 if __name__ == "__main__":

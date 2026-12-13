@@ -49,6 +49,13 @@ VALID_PERIODS = {"day", "week", "month"}
 VALID_ADJUSTS = {"qfq", "hfq", "none"}
 
 BJ_PREFIXES = ("920", "83", "87", "88", "43")
+US_TENCENT_SUFFIX_TO_EM = {
+    "OQ": "105",
+    "O": "105",
+    "N": "106",
+    "A": "107",
+    "AM": "107",
+}
 
 POPULAR_STOCKS: list[dict[str, str]] = [
     {"symbol": "sh600519", "market": "sh", "market_label": "沪市", "code": "600519", "name": "贵州茅台", "sec_type": "GP-A"},
@@ -289,9 +296,20 @@ def parse_tencent_smartbox(text: str) -> list[dict[str, str]]:
         sec_type = fields[4].strip() if len(fields) > 4 else ""
         if mkt not in ("sh", "sz", "bj", "hk", "us") or not code or not name:
             continue
+        canonical = None
         if mkt == "us" and "." in code:
-            code = code.split(".", 1)[0]
-        canonical = normalize_symbol(f"{mkt}{code}")
+            base_code, suf = code.rsplit(".", 1)
+            em_mkt = US_TENCENT_SUFFIX_TO_EM.get(suf.upper())
+            if em_mkt and base_code:
+                canonical = _build_canonical(
+                    "us",
+                    base_code,
+                    secid_override=f"{em_mkt}.{base_code.upper()}",
+                )
+            elif base_code:
+                code = base_code
+        if canonical is None:
+            canonical = normalize_symbol(f"{mkt}{code}")
         if not canonical or canonical["symbol"] in seen:
             continue
         seen.add(canonical["symbol"])
@@ -363,11 +381,13 @@ def _parse_order_levels(fields: list[str], start_idx: int) -> list[dict[str, flo
     return levels
 
 
-def parse_tencent_quote(text: str, canonical: dict[str, str]) -> dict[str, Any] | None:
+def parse_tencent_quote(
+    text: str, canonical: dict[str, str], allow_fallback: bool = True
+) -> dict[str, Any] | None:
     """按市场分支解析腾讯 qt.gtimg.cn 行情快照，避免跨市场字段错位。"""
     sym = canonical["symbol"]
-    specific = re.search(rf"v_{re.escape(sym)}\s*=\s*\"([^\"]*)\"", text)
-    match = specific or _TENCENT_QUOTE_RE.search(text)
+    specific = re.search(rf"\bv_{re.escape(sym)}\s*=\s*\"([^\"]*)\"", text, re.I)
+    match = specific if (specific or not allow_fallback) else _TENCENT_QUOTE_RE.search(text)
     if not match:
         return None
     raw = match.group(1).strip()
@@ -1336,9 +1356,34 @@ def parse_tencent_pk_fundflow(
     }
 
 
-def summarize_fundflow_history(history: list[dict[str, Any]]) -> dict[str, Any]:
-    """统计 5/10/20 日主力与散户累计净流入及主力连续流入/流出天数。"""
-    if not history:
+def summarize_fundflow_history(
+    history: list[dict[str, Any]],
+    today: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """统计 5/10/20 日主力与散户累计净流入及主力连续流入/流出天数（可选融合当日实时净流）。"""
+    effective = [dict(r) for r in history]
+    includes_today = False
+    if isinstance(today, dict) and today.get("date"):
+        t_date = str(today["date"])
+        t_main = (today.get("main") or {}).get("net_wan")
+        t_retail = (today.get("retail") or {}).get("net_wan")
+        if t_main is not None:
+            if not effective or t_date > str(effective[-1].get("date") or ""):
+                effective.append(
+                    {
+                        "date": t_date,
+                        "main_net_wan": t_main,
+                        "retail_net_wan": t_retail,
+                    }
+                )
+                includes_today = True
+            elif t_date == str(effective[-1].get("date") or ""):
+                effective[-1]["main_net_wan"] = t_main
+                if t_retail is not None:
+                    effective[-1]["retail_net_wan"] = t_retail
+                includes_today = True
+
+    if not effective:
         return {
             "days": 0,
             "main_net_5d_wan": None,
@@ -1349,22 +1394,24 @@ def summarize_fundflow_history(history: list[dict[str, Any]]) -> dict[str, Any]:
             "retail_net_20d_wan": None,
             "main_inflow_days_5d": 0,
             "main_streak": 0,
+            "includes_today": False,
+            "as_of_date": None,
         }
 
     def sum_window(key: str, win: int) -> float | None:
-        vals = [r[key] for r in history[-win:] if r.get(key) is not None]
+        vals = [r[key] for r in effective[-win:] if r.get(key) is not None]
         return round(sum(vals), 2) if vals else None
 
-    recent5 = history[-5:]
+    recent5 = effective[-5:]
     main_inflow_days_5d = sum(
         1 for r in recent5 if r.get("main_net_wan") is not None and r["main_net_wan"] > 0
     )
 
     main_streak = 0
-    last_net = history[-1].get("main_net_wan")
+    last_net = effective[-1].get("main_net_wan")
     if last_net is not None and abs(last_net) > 1e-6:
         sign = 1 if last_net > 0 else -1
-        for r in reversed(history):
+        for r in reversed(effective):
             val = r.get("main_net_wan")
             if val is None:
                 break
@@ -1375,7 +1422,7 @@ def summarize_fundflow_history(history: list[dict[str, Any]]) -> dict[str, Any]:
         main_streak *= sign
 
     return {
-        "days": len(history),
+        "days": len(effective),
         "main_net_5d_wan": sum_window("main_net_wan", 5),
         "main_net_10d_wan": sum_window("main_net_wan", 10),
         "main_net_20d_wan": sum_window("main_net_wan", 20),
@@ -1384,6 +1431,8 @@ def summarize_fundflow_history(history: list[dict[str, Any]]) -> dict[str, Any]:
         "retail_net_20d_wan": sum_window("retail_net_wan", 20),
         "main_inflow_days_5d": main_inflow_days_5d,
         "main_streak": main_streak,
+        "includes_today": includes_today,
+        "as_of_date": effective[-1].get("date"),
     }
 
 
@@ -1406,7 +1455,27 @@ class StockDataService:
         self.kline_ttl = kline_ttl
         self.fundflow_ttl = fundflow_ttl
         self._lock = threading.RLock()
+        self._us_secid_cache: dict[str, str] = {}
         self._init_db()
+
+    def _remember_us_secid(self, symbol: str, secid: str) -> None:
+        if symbol.startswith("us") and secid.startswith(("105.", "106.", "107.")):
+            with self._lock:
+                self._us_secid_cache[symbol] = secid
+
+    def _candidate_secids(self, canonical: dict[str, str]) -> list[str]:
+        if canonical["market"] != "us":
+            return [canonical["secid"]]
+        sym = canonical["symbol"]
+        code = canonical["code"]
+        with self._lock:
+            cached_secid = self._us_secid_cache.get(sym)
+        ordered = [cached_secid, canonical["secid"], f"105.{code}", f"106.{code}", f"107.{code}"]
+        out: list[str] = []
+        for s in ordered:
+            if s and s not in out:
+                out.append(s)
+        return out
 
     def _connect(self) -> contextlib.AbstractContextManager[sqlite3.Connection]:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1524,6 +1593,8 @@ class StockDataService:
                 if sym not in seen:
                     seen.add(sym)
                     merged.append(item)
+                    if item.get("market") == "us" and item.get("sec_type") != "LOCAL":
+                        self._remember_us_secid(sym, item.get("secid", ""))
 
         # 1. 腾讯智能联想
         try:
@@ -1575,15 +1646,28 @@ class StockDataService:
             raise ValueError("请输入股票代码或名称")
         canonical = normalize_symbol(cleaned)
         if canonical is not None:
+            if canonical["market"] == "us":
+                if re.fullmatch(r"(105|106|107)\..+", cleaned):
+                    self._remember_us_secid(canonical["symbol"], canonical["secid"])
+                else:
+                    with self._lock:
+                        cached_secid = self._us_secid_cache.get(canonical["symbol"])
+                    if cached_secid:
+                        canonical = dict(canonical)
+                        canonical["secid"] = cached_secid
             return canonical
 
         matches = self.search(cleaned, limit=1)
         if not matches:
             raise ValueError(f"未找到匹配的股票: {cleaned}")
         top = matches[0]
-        resolved = normalize_symbol(top["symbol"])
+        resolved = normalize_symbol(top.get("secid") or top["symbol"])
+        if resolved is None:
+            resolved = normalize_symbol(top["symbol"])
         if resolved is None:
             raise ValueError(f"无法识别的证券标识: {top['symbol']}")
+        if resolved["market"] == "us":
+            self._remember_us_secid(resolved["symbol"], resolved["secid"])
         return resolved
 
     def _query_etf_shares_summary(self, market: str, code: str) -> dict[str, Any] | None:
@@ -1681,23 +1765,30 @@ class StockDataService:
         return parse_tencent_quote(raw.decode("gbk", errors="replace"), canonical)
 
     def _fetch_eastmoney_quote(self, canonical: dict[str, str]) -> dict[str, Any] | None:
-        params = urllib.parse.urlencode(
-            {
-                "ut": EASTMONEY_UT,
-                "fltt": "2",
-                "invt": "2",
-                "secid": canonical["secid"],
-                "fields": (
-                    "f43,f44,f45,f46,f47,f48,f50,f51,f52,f57,f58,f60,"
-                    "f116,f117,f127,f162,f167,f168,f169,f170,f171"
-                ),
-            }
-        )
-        raw = self.http_fetcher(
-            f"{EASTMONEY_QUOTE_URL}?{params}",
-            {"User-Agent": USER_AGENT, "Referer": "https://quote.eastmoney.com/"},
-        )
-        return parse_eastmoney_quote(json.loads(raw.decode("utf-8")), canonical)
+        for secid in self._candidate_secids(canonical):
+            params = urllib.parse.urlencode(
+                {
+                    "ut": EASTMONEY_UT,
+                    "fltt": "2",
+                    "invt": "2",
+                    "secid": secid,
+                    "fields": (
+                        "f43,f44,f45,f46,f47,f48,f50,f51,f52,f57,f58,f60,"
+                        "f116,f117,f127,f162,f167,f168,f169,f170,f171"
+                    ),
+                }
+            )
+            raw = self.http_fetcher(
+                f"{EASTMONEY_QUOTE_URL}?{params}",
+                {"User-Agent": USER_AGENT, "Referer": "https://quote.eastmoney.com/"},
+            )
+            cand = dict(canonical, secid=secid)
+            parsed = parse_eastmoney_quote(json.loads(raw.decode("utf-8")), cand)
+            if parsed is not None:
+                self._remember_us_secid(canonical["symbol"], secid)
+                canonical["secid"] = secid
+                return parsed
+        return None
 
     def get_quote(self, raw_symbol: str, force_refresh: bool = False) -> dict[str, Any]:
         canonical = self.resolve_symbol(raw_symbol)
@@ -1783,23 +1874,29 @@ class StockDataService:
     ) -> list[dict[str, Any]]:
         klt_map = {"day": "101", "week": "102", "month": "103"}
         fqt_map = {"none": "0", "qfq": "1", "hfq": "2"}
-        params = urllib.parse.urlencode(
-            {
-                "secid": canonical["secid"],
-                "fields1": "f1,f2,f3,f4,f5,f6",
-                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
-                "klt": klt_map[period],
-                "fqt": fqt_map[adjust],
-                "lmt": str(count),
-                "end": "20500101",
-                "ut": EASTMONEY_UT,
-            }
-        )
-        raw = self.http_fetcher(
-            f"{EASTMONEY_KLINE_URL}?{params}",
-            {"User-Agent": USER_AGENT, "Referer": "https://quote.eastmoney.com/"},
-        )
-        return parse_eastmoney_kline(json.loads(raw.decode("utf-8")))
+        for secid in self._candidate_secids(canonical):
+            params = urllib.parse.urlencode(
+                {
+                    "secid": secid,
+                    "fields1": "f1,f2,f3,f4,f5,f6",
+                    "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+                    "klt": klt_map[period],
+                    "fqt": fqt_map[adjust],
+                    "lmt": str(count),
+                    "end": "20500101",
+                    "ut": EASTMONEY_UT,
+                }
+            )
+            raw = self.http_fetcher(
+                f"{EASTMONEY_KLINE_URL}?{params}",
+                {"User-Agent": USER_AGENT, "Referer": "https://quote.eastmoney.com/"},
+            )
+            bars = parse_eastmoney_kline(json.loads(raw.decode("utf-8")))
+            if bars:
+                self._remember_us_secid(canonical["symbol"], secid)
+                canonical["secid"] = secid
+                return bars
+        return []
 
     def get_kline(
         self,
@@ -1911,24 +2008,27 @@ class StockDataService:
             errors.append(str(exc))
 
         try:
-            params = urllib.parse.urlencode(
-                {
-                    "secid": canonical["secid"],
-                    "fields1": "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13",
-                    "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
-                    "iscr": "0",
-                    "ndays": "1",
-                    "ut": EASTMONEY_UT,
-                }
-            )
-            raw = self.http_fetcher(
-                f"{EASTMONEY_TRENDS_URL}?{params}",
-                {"User-Agent": USER_AGENT, "Referer": "https://quote.eastmoney.com/"},
-            )
-            parsed = parse_eastmoney_trends(json.loads(raw.decode("utf-8")))
-            parsed["symbol"] = sym
-            if parsed["points"]:
-                return parsed
+            for secid in self._candidate_secids(canonical):
+                params = urllib.parse.urlencode(
+                    {
+                        "secid": secid,
+                        "fields1": "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13",
+                        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
+                        "iscr": "0",
+                        "ndays": "1",
+                        "ut": EASTMONEY_UT,
+                    }
+                )
+                raw = self.http_fetcher(
+                    f"{EASTMONEY_TRENDS_URL}?{params}",
+                    {"User-Agent": USER_AGENT, "Referer": "https://quote.eastmoney.com/"},
+                )
+                parsed = parse_eastmoney_trends(json.loads(raw.decode("utf-8")))
+                parsed["symbol"] = sym
+                if parsed["points"]:
+                    self._remember_us_secid(sym, secid)
+                    canonical["secid"] = secid
+                    return parsed
         except Exception as exc:
             errors.append(str(exc))
 
@@ -1973,51 +2073,63 @@ class StockDataService:
     def _fetch_eastmoney_realtime_fundflow(
         self, canonical: dict[str, str]
     ) -> dict[str, Any] | None:
-        params = urllib.parse.urlencode(
-            {
-                "ut": EASTMONEY_UT,
-                "fltt": "2",
-                "invt": "2",
-                "secid": canonical["secid"],
-                "fields": (
-                    "f48,f57,f58,f135,f136,f137,f138,f139,f140,"
-                    "f141,f142,f143,f144,f145,f146,f147,f148,f149,"
-                    "f193,f194,f195,f196,f197"
-                ),
-            }
-        )
-        raw = self.http_fetcher(
-            f"{EASTMONEY_QUOTE_URL}?{params}",
-            {
-                "User-Agent": USER_AGENT,
-                "Referer": "https://quote.eastmoney.com/",
-                "Connection": "close",
-            },
-        )
-        return parse_eastmoney_realtime_fundflow(json.loads(raw.decode("utf-8")))
+        for secid in self._candidate_secids(canonical):
+            params = urllib.parse.urlencode(
+                {
+                    "ut": EASTMONEY_UT,
+                    "fltt": "2",
+                    "invt": "2",
+                    "secid": secid,
+                    "fields": (
+                        "f48,f57,f58,f135,f136,f137,f138,f139,f140,"
+                        "f141,f142,f143,f144,f145,f146,f147,f148,f149,"
+                        "f193,f194,f195,f196,f197"
+                    ),
+                }
+            )
+            raw = self.http_fetcher(
+                f"{EASTMONEY_QUOTE_URL}?{params}",
+                {
+                    "User-Agent": USER_AGENT,
+                    "Referer": "https://quote.eastmoney.com/",
+                    "Connection": "close",
+                },
+            )
+            parsed = parse_eastmoney_realtime_fundflow(json.loads(raw.decode("utf-8")))
+            if parsed is not None:
+                self._remember_us_secid(canonical["symbol"], secid)
+                canonical["secid"] = secid
+                return parsed
+        return None
 
     def _fetch_eastmoney_history_fundflow(
         self, canonical: dict[str, str], days: int
     ) -> list[dict[str, Any]]:
-        params = urllib.parse.urlencode(
-            {
-                "lmt": str(days),
-                "klt": "101",
-                "secid": canonical["secid"],
-                "fields1": "f1,f2,f3,f7",
-                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63",
-                "ut": EASTMONEY_UT,
-            }
-        )
-        raw = self.http_fetcher(
-            f"{EASTMONEY_FFLOW_DAY_URL}?{params}",
-            {
-                "User-Agent": USER_AGENT,
-                "Referer": "https://data.eastmoney.com/",
-                "Connection": "close",
-            },
-        )
-        return parse_eastmoney_history_fundflow(json.loads(raw.decode("utf-8")))
+        for secid in self._candidate_secids(canonical):
+            params = urllib.parse.urlencode(
+                {
+                    "lmt": str(days),
+                    "klt": "101",
+                    "secid": secid,
+                    "fields1": "f1,f2,f3,f7",
+                    "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63",
+                    "ut": EASTMONEY_UT,
+                }
+            )
+            raw = self.http_fetcher(
+                f"{EASTMONEY_FFLOW_DAY_URL}?{params}",
+                {
+                    "User-Agent": USER_AGENT,
+                    "Referer": "https://data.eastmoney.com/",
+                    "Connection": "close",
+                },
+            )
+            rows = parse_eastmoney_history_fundflow(json.loads(raw.decode("utf-8")))
+            if rows:
+                self._remember_us_secid(canonical["symbol"], secid)
+                canonical["secid"] = secid
+                return rows
+        return []
 
     def _read_cached_quote_meta(self, symbol: str) -> tuple[float | None, str | None]:
         """从本地 quote_cache 读取最近成交额与行情日期，减少重复网络请求。"""
@@ -2224,7 +2336,7 @@ class StockDataService:
                 "methodology": methodology,
                 "today": today,
                 "history": history,
-                "summary": summarize_fundflow_history(history),
+                "summary": summarize_fundflow_history(history, today=today),
                 "updated_at": now,
             }
             with self._lock, self._connect() as conn:
@@ -2309,7 +2421,7 @@ class StockDataService:
                     canonical = normalize_symbol(item["symbol"])
                     if not canonical:
                         continue
-                    q = parse_tencent_quote(text, canonical)
+                    q = parse_tencent_quote(text, canonical, allow_fallback=False)
                     if q:
                         item["name"] = q["name"] or item["name"]
                         item["price"] = q["price"]
@@ -2317,6 +2429,28 @@ class StockDataService:
                         item["change"] = q["change"]
             except Exception:
                 pass
+
+            missing_syms = [item["symbol"] for item in items if item["price"] is None]
+            if missing_syms:
+                placeholders = ",".join("?" for _ in missing_syms)
+                with self._lock, self._connect() as conn:
+                    rows = conn.execute(
+                        f"SELECT symbol, payload_json FROM quote_cache WHERE symbol IN ({placeholders})",
+                        tuple(missing_syms),
+                    ).fetchall()
+                cache_map: dict[str, dict[str, Any]] = {}
+                for sym_key, raw_json in rows:
+                    try:
+                        cache_map[sym_key] = json.loads(raw_json)
+                    except ValueError:
+                        continue
+                for item in items:
+                    if item["price"] is None and item["symbol"] in cache_map:
+                        q = cache_map[item["symbol"]]
+                        item["name"] = q.get("name") or item["name"]
+                        item["price"] = q.get("price")
+                        item["pct_change"] = q.get("pct_change")
+                        item["change"] = q.get("change")
 
         return items
 

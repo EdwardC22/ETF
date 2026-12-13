@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { apiRequest } from "@shared/api.js";
 import { downloadCsv } from "@shared/format.js";
 import EtfTopbar from "./components/EtfTopbar.vue";
@@ -36,10 +36,15 @@ const statusData = ref(null);
 const syncState = ref({ state: "idle", message: "就绪" });
 const syncDisabled = ref(false);
 let syncPollTimer = null;
+let isBootstrapping = false;
+let rankingSeq = 0;
+let etfSeq = 0;
+let marketSeq = 0;
 
 const recentDates = computed(() => (meta.value?.dates || []).slice(0, 120));
 
 async function loadRanking() {
+  const seq = ++rankingSeq;
   const qs = new URLSearchParams({
     date: tradeDate.value || "",
     window: String(windowVal.value),
@@ -50,24 +55,33 @@ async function loadRanking() {
     order: order.value,
     limit: "300",
   });
-  rankingData.value = await apiRequest(`/api/ranking?${qs.toString()}`);
+  const data = await apiRequest(`/api/ranking?${qs.toString()}`);
+  if (seq !== rankingSeq) return;
+  rankingData.value = data;
 }
 
 async function loadSelectedEtf() {
   if (!selectedEtf.value) return;
+  const seq = ++etfSeq;
   const { market: mkt, code } = selectedEtf.value;
   etfError.value = "";
   try {
-    etfData.value = await apiRequest(
+    const data = await apiRequest(
       `/api/etf?market=${mkt}&code=${code}&range=${etfRange.value}`
     );
+    if (seq !== etfSeq) return;
+    etfData.value = data;
   } catch (err) {
+    if (seq !== etfSeq) return;
     etfError.value = err.message;
   }
 }
 
 async function loadMarketTrend() {
-  marketTrendData.value = await apiRequest(`/api/market-trend?range=${marketRange.value}`);
+  const seq = ++marketSeq;
+  const data = await apiRequest(`/api/market-trend?range=${marketRange.value}`);
+  if (seq !== marketSeq) return;
+  marketTrendData.value = data;
 }
 
 async function loadStatus() {
@@ -156,17 +170,23 @@ function startSyncPolling() {
 
 async function bootstrapData() {
   const m = await apiRequest("/api/meta");
-  meta.value = m;
-  tradeDate.value = m.latest_date;
+  isBootstrapping = true;
+  try {
+    meta.value = m;
+    tradeDate.value = m.latest_date;
+    await nextTick();
+  } finally {
+    isBootstrapping = false;
+  }
   await Promise.all([loadRanking(), loadSelectedEtf()]);
 }
 
 watch([tradeDate, windowVal, market, preset, q, sort, order], () => {
-  if (meta.value) loadRanking();
+  if (meta.value && !isBootstrapping) loadRanking();
 });
 
 watch([selectedEtf, etfRange], () => {
-  if (meta.value) loadSelectedEtf();
+  if (meta.value && !isBootstrapping) loadSelectedEtf();
 });
 
 watch(marketRange, () => {

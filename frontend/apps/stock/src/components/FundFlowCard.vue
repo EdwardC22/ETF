@@ -73,7 +73,12 @@ const metaText = computed(() => {
   if (!ff || !ff.available) return (ff && ff.reason) || "暂无资金流向数据";
   const staleTag = ff.stale ? " · 离线缓存" : ff.cached ? " · 本地缓存" : "";
   const todayDate = ff.today && ff.today.date ? `日期: ${ff.today.date} · ` : "";
-  return `${todayDate}数据源: ${ff.source || "--"} · ${ff.methodology || ""}${staleTag}`;
+  const sum = ff.summary;
+  const asOfNote =
+    sum && sum.as_of_date
+      ? ` · 统计截至 ${sum.as_of_date}${sum.includes_today ? "（含当日）" : ""}`
+      : "";
+  return `${todayDate}数据源: ${ff.source || "--"} · ${ff.methodology || ""}${asOfNote}${staleTag}`;
 });
 
 function calcActorBars(actor) {

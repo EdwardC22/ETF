@@ -14,10 +14,13 @@ const activeIdx = ref(-1);
 const dropdownOpen = ref(false);
 const wrapRef = ref(null);
 let searchTimer = null;
+let searchSeq = 0;
 
 async function triggerSearch(kw) {
+  const seq = ++searchSeq;
   try {
     const res = await apiRequest(`/api/search?q=${encodeURIComponent(kw)}&limit=10`);
+    if (seq !== searchSeq || query.value.trim() !== kw) return;
     suggestions.value = res.items || [];
     activeIdx.value = -1;
     dropdownOpen.value = suggestions.value.length > 0;
@@ -25,6 +28,8 @@ async function triggerSearch(kw) {
 }
 
 function hideDropdown() {
+  clearTimeout(searchTimer);
+  searchSeq++;
   suggestions.value = [];
   activeIdx.value = -1;
   dropdownOpen.value = false;

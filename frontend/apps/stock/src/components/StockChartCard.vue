@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { clsSign, fmtFlowWan, fmtNum, fmtVol } from "@shared/format.js";
 
 const props = defineProps({
+  symbol: { type: String, default: "" },
   chartMode: { type: String, default: "day" },
   adjust: { type: String, default: "qfq" },
   count: { type: Number, default: 250 },
@@ -59,6 +60,8 @@ let dragging = false;
 let dragStartX = 0;
 let dragStartView = 0;
 let resizeObserver = null;
+let needsReset = true;
+let lastLen = 0;
 
 const tooltip = reactive({
   visible: false,
@@ -109,6 +112,7 @@ function resetZoom() {
   const len = activeLen();
   viewStart.value = 0;
   viewEnd.value = Math.max(0, len - 1);
+  lastLen = len;
   hoverIdx.value = -1;
   tooltip.visible = false;
   draw();
@@ -688,7 +692,50 @@ function onWheel(e) {
   draw();
 }
 
-watch(() => [props.bars, props.intraday, props.chartMode], resetZoom);
+watch(
+  () => [props.symbol, props.chartMode, props.adjust, props.count],
+  () => {
+    needsReset = true;
+    resetZoom();
+  }
+);
+
+watch(
+  () => [props.bars, props.intraday],
+  () => {
+    const newLen = activeLen();
+    if (needsReset || isIntraday.value || lastLen === 0) {
+      resetZoom();
+      if (newLen > 0) needsReset = false;
+      return;
+    }
+    if (newLen === 0) {
+      resetZoom();
+      return;
+    }
+    const wasFull = viewStart.value === 0 && viewEnd.value >= Math.max(0, lastLen - 1);
+    if (wasFull) {
+      viewStart.value = 0;
+      viewEnd.value = newLen - 1;
+    } else {
+      const span = Math.max(0, viewEnd.value - viewStart.value);
+      if (newLen > lastLen && viewEnd.value === lastLen - 1) {
+        const shift = newLen - lastLen;
+        viewStart.value = Math.min(Math.max(0, newLen - 1 - span), viewStart.value + shift);
+        viewEnd.value = Math.min(newLen - 1, viewStart.value + span);
+      } else {
+        viewEnd.value = Math.min(newLen - 1, viewEnd.value);
+        viewStart.value = Math.max(0, Math.min(viewStart.value, viewEnd.value));
+      }
+    }
+    if (hoverIdx.value >= newLen) {
+      hoverIdx.value = -1;
+      tooltip.visible = false;
+    }
+    lastLen = newLen;
+    draw();
+  }
+);
 watch(
   () => [
     props.subIndicator,
